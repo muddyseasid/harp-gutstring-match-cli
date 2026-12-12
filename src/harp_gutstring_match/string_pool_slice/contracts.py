@@ -96,6 +96,19 @@ class AcousticQuery:
             harp_model=str(raw.get("harp_model", "concert_grand_47")),
         )
 
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the query into a JSON-friendly dictionary."""
+        return {
+            "query_id": self.query_id,
+            "target_tension_kg": self.target_tension_kg,
+            "target_decay_ms": self.target_decay_ms,
+            "hall_humidity_pct": self.hall_humidity_pct,
+            "preferred_varnish": self.preferred_varnish,
+            "cutoff_ts": self.cutoff_ts,
+            "octave_filter": self.octave_filter,
+            "harp_model": self.harp_model,
+        }
+
 
 @dataclass(frozen=True)
 class IntakePolicy:

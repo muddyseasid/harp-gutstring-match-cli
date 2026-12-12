@@ -88,6 +88,37 @@ class TestApiAndCli(unittest.TestCase):
         finally:
             pipeline.close()
 
+    def test_dispatcher_withdraw_route_purges_batch_and_scope(self) -> None:
+        pipeline = HarpMatchPipeline(db_path=":memory:")
+        try:
+            api = HarpApiDispatcher(pipeline)
+            code, _ = api.dispatch(
+                "POST", "/api/v1/strings/recommend",
+                _sample_recommend_body("wd-b1", start_seq=1, expected_epoch=0),
+            )
+            self.assertEqual(code, 200)
+
+            code, withdrawn = api.dispatch(
+                "POST", "/api/v1/strings/withdraw",
+                {"batch_key": "wd-b1", "reason": "brittle_gut"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(withdrawn["batch_key"], "wd-b1")
+            self.assertIn("rerank_scope", withdrawn)
+            self.assertEqual(withdrawn["active_count"], 0)
+
+            code, bad = api.dispatch(
+                "POST", "/api/v1/strings/withdraw", {"batch_key": "  "}
+            )
+            self.assertEqual(code, 400)
+            self.assertIn("error", bad)
+
+            code, routes = api.dispatch("GET", "/routes")
+            paths = {r["path"] for r in routes["routes"]}
+            self.assertIn("/api/v1/strings/withdraw", paths)
+        finally:
+            pipeline.close()
+
     def test_dispatcher_parity_and_not_found(self) -> None:
         pipeline = HarpMatchPipeline(db_path=":memory:")
         try:

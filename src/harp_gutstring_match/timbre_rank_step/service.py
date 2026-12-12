@@ -75,6 +75,17 @@ class TimbreRankOptimizer:
         """Return completed optimizer step count."""
         return self._step_index
 
+    def set_step_index(self, step_index: int) -> None:
+        """Set the logical completed-step count used by the step-decay schedule.
+
+        The deterministic pool rebuild applies one aggregate update per committed learning
+        batch, so the externally visible step count is the number of learning batches rather
+        than an in-memory increment. It remains a pure function of the committed journal.
+        """
+        if step_index < 0:
+            raise ValueError("step_index must be >= 0")
+        self._step_index = int(step_index)
+
     def staged_summary(self) -> StagedGradientSummary:
         """Return immutable snapshot of staged micro-batch gradient buffers."""
         return StagedGradientSummary(
@@ -208,6 +219,101 @@ class TimbreRankOptimizer:
             raw_grad_norm=grad_norm.quantize(_QUANT_12),
             clipped=clipped,
             sample_count=count,
+            previous_weights=prev_weights,
+            updated_weights=new_weights,
+        )
+
+    def compute_batch_micro_gradient(
+        self,
+        features: Iterable[NormalizedStringFeature],
+        weights: RankingWeights | None = None,
+    ) -> tuple[int, int, int, int]:
+        """Return the exact summed 10^12 micro-gradient of a batch without mutating state.
+
+        The computation uses the supplied (or current) weights and integer micro-units, so
+        summing the tuples from arbitrary arrival chunks reproduces the full-pool gradient
+        bit-for-bit.
+        """
+        w_tuple = (weights or self._weights).as_tuple()
+        grad = [0, 0, 0, 0]
+        with localcontext() as ctx:
+            ctx.prec = 34
+            for feat in features:
+                f_vec = feat.feature_vector()
+                raw_score = (
+                    w_tuple[0] * f_vec[0]
+                    + w_tuple[1] * f_vec[1]
+                    + w_tuple[2] * f_vec[2]
+                    + w_tuple[3] * f_vec[3]
+                )
+                pred_prob = _safe_sigmoid(raw_score)
+                err = pred_prob - feat.relevance_label
+                for idx in range(4):
+                    grad[idx] += _to_micro(err * f_vec[idx])
+        return (grad[0], grad[1], grad[2], grad[3])
+
+    def apply_pooled_gradient(
+        self,
+        epoch_id: int,
+        staged_grad_micro: Sequence[int],
+        sample_count: int,
+        next_epoch_id: int,
+    ) -> WeightStepResult:
+        """Apply one deterministic step from an order-invariant pooled micro-gradient.
+
+        ``staged_grad_micro`` is the exact integer sum of per-sample micro-gradients and
+        ``sample_count`` the number of samples represented, so the resulting mean gradient
+        (and therefore the updated weights) depends only on the committed sample set, not
+        on how it was partitioned into arrival batches.
+        """
+        if epoch_id != self._active_epoch:
+            raise StaleEpochError(
+                f"Step epoch {epoch_id} does not match active epoch {self._active_epoch}"
+            )
+        if sample_count <= 0:
+            self._active_epoch = next_epoch_id
+            return WeightStepResult(
+                epoch_id=self._active_epoch,
+                step_index=self._step_index,
+                learning_rate=self.current_learning_rate(),
+                raw_grad_norm=_ZERO.quantize(_QUANT_12),
+                clipped=False,
+                sample_count=0,
+                previous_weights=self._weights,
+                updated_weights=self._weights,
+            )
+
+        prev_weights = self._weights
+        lr = self.current_learning_rate()
+        with localcontext() as ctx:
+            ctx.prec = 34
+            denom = _SCALE_DEC * Decimal(sample_count)
+            mean_grads = [Decimal(int(g)) / denom for g in staged_grad_micro]
+            sq_norm = sum((g * g for g in mean_grads), _ZERO)
+            grad_norm = sq_norm.sqrt() if sq_norm > _ZERO else _ZERO
+            clipped = False
+            if grad_norm > self._policy.max_grad_norm and grad_norm > _ZERO:
+                scale = self._policy.max_grad_norm / grad_norm
+                mean_grads = [g * scale for g in mean_grads]
+                clipped = True
+
+            current_vec = prev_weights.as_tuple()
+            updated_raw = [current_vec[i] - lr * mean_grads[i] for i in range(4)]
+            new_weights = self._project_simplex(updated_raw)
+
+        self._weights = new_weights
+        self._step_index += 1
+        self._staged_grad_micro = [0, 0, 0, 0]
+        self._staged_count = 0
+        self._active_epoch = next_epoch_id
+
+        return WeightStepResult(
+            epoch_id=self._active_epoch,
+            step_index=self._step_index,
+            learning_rate=lr,
+            raw_grad_norm=grad_norm.quantize(_QUANT_12),
+            clipped=clipped,
+            sample_count=sample_count,
             previous_weights=prev_weights,
             updated_weights=new_weights,
         )

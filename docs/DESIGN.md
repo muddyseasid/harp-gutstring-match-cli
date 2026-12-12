@@ -25,6 +25,22 @@ Top-level entrypoints (`pipeline.py`, `http_api.py`, `cli.py`, `__main__.py`) or
 - **Safe Normalization and Risk Weighting**: Listwise score probabilities and shard risk weights shift raw logits by the group maximum before exponentiation, preventing overflow or underflow on extreme input magnitudes.
 - **Atomic Cross-Module Rollback Fencing**: Rolling back the SQLite WAL ledger to an earlier epoch atomically resets downstream reference profiles in `tension_pitch_norm`, score accumulators in `octave_shard_sum`, staged micro-gradients and weights in `timbre_rank_step`, and drift/quarantine records in `snap_risk_gate`.
 
+## Journal-Derived Materialized View and Withdrawal Purity
+
+Every committed batch stores its immutable intake payload in a `batch_journal` ledger table alongside the existing receipt. Each recommend, withdrawal, and rollback mutation reconstructs the normalizer, reducer, optimizer, and risk gate from that journal through one deterministic pipeline:
+
+1. **Canonical intake**: payloads are re-validated and canonically ordered by `(octave_band, string_sku, req_seq)`, independent of arrival order.
+2. **Pool-wide risk and profiles**: snap-risk quarantine and the octave tension/decay reference profiles are fit over the whole surviving active pool, so a lot's z-score or an octave's median never depends on which chunk a record arrived in.
+3. **Two profile scopes**: scoring profiles cover the entire active pool, while timbre-learning profiles cover only batches that requested a weight step; a no-step batch therefore cannot shift the learned model by changing standardization.
+4. **Pooled exact micro-gradients**: each learning batch's 10^12 integer micro-gradient is computed once and summed; integer addition is commutative and associative, and a single listwise step applies the pooled mean. Re-partitioning, shuffling, sharding, or padding the same pool reproduces identical weights and rankings.
+5. **Integer-only rescoring**: each candidate caches its four quantized compliance feature parts, so weight changes recompute micro-scores with integer dot-products.
+
+Withdrawal deletes the batch's journal row and reruns the reconstruction, which provably removes its scores, gradients, weights, profile influence, and risk drift — the surviving state equals a run that never saw the batch. Per-batch normalized features, gradients, and pool-derived risk/profile artifacts are memoized and keyed by canonical signatures, so repeated rebuilds avoid redundant Decimal normalization while remaining bit-identical to a cold reconstruction.
+
+## Octave Re-ranking Scope Planning
+
+The `rerank_scope_plan` subpackage answers the full-harp re-rank versus targeted fix trade-off with auditable rules. The global ranking-weight vector is the only state coupling all octaves, so a weight change mandates re-scoring every band (with canonical tie-breaking preserving unchanged positions); otherwise only octaves whose candidate set or independent normalization profile changed are re-scored and the remaining octaves keep their fixed string positions. The decision is returned as a `RerankScopePlan` with per-octave evidence and a human-readable rationale.
+
 ## Phase-2 Evolution Hooks
 
 The current release establishes the core single-node deterministic ranking kernel. The following neutral extension boundaries are intentionally left for Phase-2 work:

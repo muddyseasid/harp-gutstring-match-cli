@@ -38,6 +38,11 @@ API_ROUTES: tuple[dict[str, str], ...] = (
     },
     {
         "method": "POST",
+        "path": "/api/v1/strings/withdraw",
+        "description": "Late-retract a committed batch and rebuild scores and timbre weights",
+    },
+    {
+        "method": "POST",
         "path": "/api/v1/strings/parity",
         "description": "Run six-mode batch and permutation parity verification",
     },
@@ -108,6 +113,14 @@ class HarpApiDispatcher:
                 if "target_epoch" not in body:
                     return int(HTTPStatus.BAD_REQUEST), {"error": "target_epoch is required"}
                 result = self._pipeline.rollback_version(int(body["target_epoch"]))
+                return int(HTTPStatus.OK), result
+
+            if verb == "POST" and path == "/api/v1/strings/withdraw":
+                batch_key = str(body.get("batch_key", "")).strip()
+                if not batch_key:
+                    return int(HTTPStatus.BAD_REQUEST), {"error": "batch_key is required"}
+                reason = str(body.get("reason", "late_retraction"))
+                result = self._pipeline.withdraw_batch(batch_key, reason=reason)
                 return int(HTTPStatus.OK), result
 
             if verb == "POST" and path == "/api/v1/strings/parity":

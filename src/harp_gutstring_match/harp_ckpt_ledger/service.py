@@ -35,6 +35,9 @@ _SCHEMA_SQL = (
     "CREATE TABLE IF NOT EXISTS withdrawn_sets ("
     "batch_key TEXT PRIMARY KEY, withdrawn_at_epoch INTEGER NOT NULL, "
     "reason TEXT NOT NULL, withdrawn_ts REAL NOT NULL);",
+    "CREATE TABLE IF NOT EXISTS batch_journal ("
+    "batch_key TEXT PRIMARY KEY, epoch_id INTEGER NOT NULL, payload_hash TEXT NOT NULL, "
+    "apply_weight_step INTEGER NOT NULL, payload_json TEXT NOT NULL);",
 )
 
 
@@ -181,6 +184,29 @@ class HarpCheckpointLedger:
                 cur.execute("ROLLBACK;")
                 raise
 
+    def checkpoint_epoch_totals(
+        self,
+        epoch_id: int,
+        weights_json: str,
+        step_index: int,
+        total_micro_score: int,
+        active_count: int,
+    ) -> None:
+        """Overwrite the active epoch row with totals derived from a deterministic rebuild."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE;")
+            try:
+                cur.execute(
+                    "UPDATE harp_epochs SET weights_json = ?, step_index = ?, "
+                    "total_micro_score = ?, active_count = ? WHERE epoch_id = ? AND is_active = 1;",
+                    (weights_json, step_index, total_micro_score, active_count, epoch_id),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                cur.execute("ROLLBACK;")
+                raise
+
     def withdraw_batch(
         self, batch_key: str, reason: str, updated_total_micro_score: int, updated_active_count: int
     ) -> WithdrawnSetRecord:
@@ -203,6 +229,7 @@ class HarpCheckpointLedger:
                     "INSERT OR REPLACE INTO withdrawn_sets VALUES (?, ?, ?, ?);",
                     (batch_key, active_ep, reason, now_ts),
                 )
+                cur.execute("DELETE FROM batch_journal WHERE batch_key = ?;", (batch_key,))
                 cur.execute(
                     "UPDATE harp_epochs SET total_micro_score = ?, active_count = ? WHERE epoch_id = ?;",
                     (updated_total_micro_score, updated_active_count, active_ep),
@@ -236,6 +263,7 @@ class HarpCheckpointLedger:
                 )
                 cur.execute("UPDATE string_rank_receipts SET status = 'ROLLED_BACK' WHERE epoch_id > ?;", (target_epoch_id,))
                 cur.execute("DELETE FROM withdrawn_sets WHERE withdrawn_at_epoch > ?;", (target_epoch_id,))
+                cur.execute("DELETE FROM batch_journal WHERE epoch_id > ?;", (target_epoch_id,))
                 cur.execute("DELETE FROM harp_epochs WHERE epoch_id > ?;", (target_epoch_id,))
                 cur.execute("UPDATE harp_epochs SET is_active = 0;")
                 cur.execute("UPDATE harp_epochs SET is_active = 1 WHERE epoch_id = ?;", (target_epoch_id,))
@@ -264,6 +292,53 @@ class HarpCheckpointLedger:
                 WithdrawnSetRecord(
                     str(r["batch_key"]), int(r["withdrawn_at_epoch"]), str(r["reason"]), float(r["withdrawn_ts"])
                 )
+                for r in rows
+            ]
+
+    def record_batch_journal(
+        self,
+        batch_key: str,
+        epoch_id: int,
+        payload_hash: str,
+        apply_weight_step: bool,
+        payload_json: str,
+    ) -> None:
+        """Persist the immutable intake payload of a committed batch for deterministic rebuilds."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE;")
+            try:
+                cur.execute(
+                    "INSERT OR REPLACE INTO batch_journal VALUES (?, ?, ?, ?, ?);",
+                    (batch_key, epoch_id, payload_hash, 1 if apply_weight_step else 0, payload_json),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                cur.execute("ROLLBACK;")
+                raise
+
+    def remove_batch_journal(self, batch_key: str) -> None:
+        """Drop the rebuild journal entry of a withdrawn batch inside the caller's transaction scope."""
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM batch_journal WHERE batch_key = ?;", (batch_key,)
+            )
+
+    def list_batch_journal(self) -> list[dict[str, object]]:
+        """Return all rebuild journal rows ordered by epoch then canonical batch key."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT batch_key, epoch_id, payload_hash, apply_weight_step, payload_json "
+                "FROM batch_journal ORDER BY epoch_id ASC, batch_key ASC;"
+            ).fetchall()
+            return [
+                {
+                    "batch_key": str(r["batch_key"]),
+                    "epoch_id": int(r["epoch_id"]),
+                    "payload_hash": str(r["payload_hash"]),
+                    "apply_weight_step": bool(r["apply_weight_step"]),
+                    "payload_json": str(r["payload_json"]),
+                }
                 for r in rows
             ]
 

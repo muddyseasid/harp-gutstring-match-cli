@@ -24,15 +24,16 @@ PYTHONPATH=src python3 -m harp_gutstring_match serve --host 127.0.0.1 --port 800
 
 ## Domain Architecture & Modules
 
-The codebase is partitioned into seven isolated subpackages under `src/harp_gutstring_match/`:
+The codebase is partitioned into eight isolated subpackages under `src/harp_gutstring_match/`:
 
 - `string_pool_slice`: Candidate intake, causal timestamp cutoff, padding/discontinued mask stripping, non-finite sentinel rejection, and deterministic `(octave_band, string_sku, req_seq)` shard routing.
 - `tension_pitch_norm`: Median-centered offset-invariant standardization for working tension and harmonic decay, with zero-variance and empty-octave safe guards.
 - `octave_shard_sum`: Fixed-point integer (`10^12` micro-score units) associative score reduction, canonical tie-breaking Top-K recommendation ranking, and exact late-set retraction.
 - `timbre_rank_step`: Listwise normalized ranking-weight micro-batch gradient accumulator with norm clipping, step-decay schedule, epoch fencing, and rollback staged-buffer purge.
 - `snap_risk_gate`: High-humidity break-risk drift monitor, overflow/underflow-safe shard risk weighting, brittle-lot quarantine, and acoustic-policy epoch fencing.
-- `harp_ckpt_ledger`: SQLite WAL persistence ledger (`harp_epochs`, `string_rank_receipts`, `withdrawn_sets`) with `BEGIN IMMEDIATE` optimistic epoch locks, idempotent replay/conflict detection, late withdrawal, and version rollback.
+- `harp_ckpt_ledger`: SQLite WAL persistence ledger (`harp_epochs`, `string_rank_receipts`, `withdrawn_sets`, `batch_journal`) with `BEGIN IMMEDIATE` optimistic epoch locks, idempotent replay/conflict detection, late withdrawal, journal-driven deterministic rebuild, and version rollback.
 - `string_parity_audit`: Six-mode parity auditor (`single`, `micro`, `full`, `shuffled`, `sharded`, `padded`), rollback/withdrawal fault-replay harness, and `tracemalloc` benchmark runner.
+- `rerank_scope_plan`: Data-driven octave re-ranking scope planner that chooses between a full-harp re-rank (when the global timbre weights change) and a targeted re-score of only the changed octave bands, emitting per-octave evidence and an auditable rationale.
 
 ## HTTP API & Configuration
 
@@ -45,6 +46,7 @@ Exposed HTTP endpoints:
 - `POST /api/v1/strings/recommend`: Score and rank a batch of gut-string candidates, optionally applying a ranking-weight update step.
 - `GET /api/v1/strings/state`: Inspect active epoch, ranking weights, Top-K snapshot, quarantined lots, and receipt totals.
 - `POST /api/v1/strings/rollback`: Atomically roll back to a target epoch and fence downstream modules.
+- `POST /api/v1/strings/withdraw`: Late-retract a committed batch, rebuild scores/timbre weights from the surviving journal, and return the octave re-ranking scope decision.
 - `POST /api/v1/strings/parity`: Execute six-mode ranking parity verification.
 
 See `docs/DESIGN.md` and `docs/SPEC.md` for architecture contracts and Phase-2 extension hooks (multi-instrument soundboard impedance curves, cross-workshop replica shipping, and seasonal humidity curves).

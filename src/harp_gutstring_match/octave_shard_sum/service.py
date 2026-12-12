@@ -118,6 +118,21 @@ class OctaveShardReducer:
                 self._octave_totals.get(oct_band, 0) - current.score_micro
             )
 
+    def score_micro_from_parts(
+        self,
+        parts: tuple[int, int, int, int],
+        weights_micro: tuple[int, int, int, int],
+    ) -> int:
+        """Recompute an exact micro-score from cached 10^12 feature parts and micro-weights.
+
+        Both the four quantized compliance features and the ranking weights are expressed
+        in 10^12 integer micro-units, so a weight update re-scores every candidate with pure
+        integer arithmetic -- no Decimal normalization or quantize on the hot path. The
+        result is bit-identical to :meth:`score_feature` for equal effective weights.
+        """
+        total = sum(part * weight for part, weight in zip(parts, weights_micro))
+        return total // MICRO_SCALE
+
     def ingest_scored_batch(
         self,
         batch_key: str,
@@ -143,6 +158,28 @@ class OctaveShardReducer:
         self._entries_by_batch[batch_key] = tuple(entries)
         self._batch_epoch[batch_key] = epoch_id
         return entries, batch_delta
+
+    def ingest_micro_entries(
+        self,
+        batch_key: str,
+        epoch_id: int,
+        entries: Sequence[MicroScoreEntry],
+    ) -> int:
+        """Accumulate pre-scored micro entries using exact integer addition only."""
+        if epoch_id < self._active_epoch:
+            raise ValueError(
+                f"Stale reducer epoch {epoch_id}; active epoch is {self._active_epoch}"
+            )
+        self._active_epoch = epoch_id
+        batch_delta = 0
+        for entry in sorted(entries, key=lambda e: e.canonical_key()):
+            self._add_entry(entry)
+            batch_delta += entry.score_micro
+        self._entries_by_batch[batch_key] = tuple(
+            sorted(entries, key=lambda e: e.canonical_key())
+        )
+        self._batch_epoch[batch_key] = epoch_id
+        return batch_delta
 
     def merge_shard_entries(
         self,
